@@ -9,18 +9,35 @@
     android:fitsSystemWindows="true"
     tools:context=".MainActivity">
 
-    <!-- WebView for the Web Dashboard - Starts immediately after system bars -->
-    <WebView
-        android:id="@+id/webView"
+    <!-- Progress Bar for WebView loading -->
+    <ProgressBar
+        android:id="@+id/progressBar"
+        style="@style/Widget.AppCompat.ProgressBar.Horizontal"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
+        android:layout_height="4dp"
+        android:progressDrawable="@drawable/progress_bar_blue"
         android:visibility="gone"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
-    <!-- UI for permissions and initial setup - Starts immediately after system bars -->
+    <!-- Pull to Refresh for the Web Dashboard -->
+    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+        android:id="@+id/swipeRefresh"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:visibility="gone"
+        app:layout_constraintTop_toBottomOf="@id/progressBar"
+        app:layout_constraintBottom_toBottomOf="parent">
+
+        <WebView
+            android:id="@+id/webView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+
+    <!-- UI for permissions and initial setup -->
     <LinearLayout
         android:id="@+id/llSetup"
         android:layout_width="match_parent"
@@ -30,9 +47,7 @@
         android:gravity="center"
         android:visibility="visible"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent">
+        app:layout_constraintBottom_toBottomOf="parent">
 
         <ImageView
             android:id="@+id/ivLogo"
@@ -64,14 +79,6 @@
             android:layout_height="wrap_content"
             android:text="Enable Notification Access"
             android:layout_marginTop="32dp"/>
-
-        <Button
-            android:id="@+id/btnDecline"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Decline"
-            android:layout_marginTop="8dp"/>
 
     </LinearLayout>
 

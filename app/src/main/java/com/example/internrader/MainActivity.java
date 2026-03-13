@@ -1,30 +1,39 @@
 package com.example.internrader;
 
 import android.Manifest;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.View;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+
+import com.google.gson.Gson;
 
 public class MainActivity extends AppCompatActivity {
 
-    // Constants required by MyNotificationListenerService
     public static final String ACTION_VERIFICATION_RESULT = "com.example.internrader.VERIFICATION_RESULT";
     public static final String EXTRA_RESULT_JSON = "result_json";
+    public static final String EXTRA_URL_TO_LOAD = "extra_url";
 
     private static final String PREFS_NAME = "InternRadarPrefs";
     private static final String PREF_CONSENT_GIVEN = "consent_given";
@@ -32,11 +41,53 @@ public class MainActivity extends AppCompatActivity {
 
     private WebView webView;
     private View llSetup;
+    private SwipeRefreshLayout swipeRefresh;
+
+    // Bridge between Webapp JavaScript and Android Native code
+    public class WebAppInterface {
+        Context mContext;
+
+        WebAppInterface(Context c) {
+            mContext = c;
+        }
+
+        @JavascriptInterface
+        public boolean isRadarActive() {
+            return isNotificationServiceEnabled();
+        }
+
+        @JavascriptInterface
+        public String getLatestInternship() {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            return prefs.getString("last_detection", "{}");
+        }
+
+        @JavascriptInterface
+        public void openRadarSettings() {
+            Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+            startActivity(intent);
+        }
+
+        @JavascriptInterface
+        public void showToast(String toast) {
+            Toast.makeText(mContext, toast, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private final BroadcastReceiver resultReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String json = intent.getStringExtra(EXTRA_RESULT_JSON);
+            if (json != null && webView != null) {
+                webView.evaluateJavascript("if(window.onInternshipDetected) { window.onInternshipDetected(" + json + "); }", null);
+            }
+        }
+    };
 
     private final ActivityResultLauncher<String> requestPermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), isGranted -> {
                 if (!isGranted) {
-                    // Handle permission denied
+                    Toast.makeText(this, "Notification permission required for alerts.", Toast.LENGTH_SHORT).show();
                 }
             });
 
@@ -47,13 +98,16 @@ public class MainActivity extends AppCompatActivity {
 
         webView = findViewById(R.id.webView);
         llSetup = findViewById(R.id.llSetup);
+        swipeRefresh = findViewById(R.id.swipeRefresh);
 
         setupWebView();
+        setupSwipeRefresh();
         checkNotificationPermission();
         refreshUI();
 
+        handleIntent(getIntent());
+
         Button btnAllow = findViewById(R.id.btnAllow);
-        Button btnDecline = findViewById(R.id.btnDecline);
 
         btnAllow.setOnClickListener(v -> {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(PREF_CONSENT_GIVEN, true).apply();
@@ -65,9 +119,19 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        btnDecline.setOnClickListener(v -> {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(PREF_CONSENT_GIVEN, false).apply();
-            finish();
+        IntentFilter filter = new IntentFilter(ACTION_VERIFICATION_RESULT);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(resultReceiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(resultReceiver, filter);
+        }
+    }
+
+    private void setupSwipeRefresh() {
+        swipeRefresh.setOnRefreshListener(() -> {
+            if (webView != null) {
+                webView.reload();
+            }
         });
     }
 
@@ -76,20 +140,20 @@ public class MainActivity extends AppCompatActivity {
         webSettings.setJavaScriptEnabled(true);
         webSettings.setDomStorageEnabled(true);
         
-        // Stricter zoom prevention
         webSettings.setSupportZoom(false);
         webSettings.setBuiltInZoomControls(false);
         webSettings.setDisplayZoomControls(false);
         webSettings.setLoadWithOverviewMode(true);
         webSettings.setUseWideViewPort(true);
-        webSettings.setTextZoom(100); // Prevents text-only zooming
+        webSettings.setTextZoom(100); 
         
-        webView.setInitialScale(100); // Forces scale to 100%
+        webView.setInitialScale(100); 
+        webView.addJavascriptInterface(new WebAppInterface(this), "Android");
         
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
-                // Injects JS to disable user scaling via viewport meta tag
+                swipeRefresh.setRefreshing(false);
                 view.loadUrl("javascript:(function() { " +
                         "var meta = document.createElement('meta');" +
                         "meta.name = 'viewport';" +
@@ -100,6 +164,15 @@ public class MainActivity extends AppCompatActivity {
         });
         
         webView.loadUrl(WEB_APP_URL);
+    }
+
+    private void handleIntent(Intent intent) {
+        if (intent != null && intent.hasExtra(EXTRA_URL_TO_LOAD)) {
+            String url = intent.getStringExtra(EXTRA_URL_TO_LOAD);
+            if (url != null && !url.equals("N/A") && webView != null) {
+                webView.loadUrl(url);
+            }
+        }
     }
 
     private void checkNotificationPermission() {
@@ -118,10 +191,10 @@ public class MainActivity extends AppCompatActivity {
 
         if (consentGiven && serviceEnabled) {
             llSetup.setVisibility(View.GONE);
-            webView.setVisibility(View.VISIBLE);
+            swipeRefresh.setVisibility(View.VISIBLE);
         } else {
             llSetup.setVisibility(View.VISIBLE);
-            webView.setVisibility(View.GONE);
+            swipeRefresh.setVisibility(View.GONE);
         }
     }
 
@@ -144,6 +217,14 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         refreshUI();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        try {
+            unregisterReceiver(resultReceiver);
+        } catch (Exception e) {}
     }
 
     @Override

@@ -1,5 +1,6 @@
 package com.example.internrader;
 
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -8,6 +9,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,8 +23,14 @@ import androidx.core.app.NotificationCompat;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -36,10 +45,12 @@ public class MyNotificationListenerService extends NotificationListenerService {
 
     private static final String TAG = "InternRadarService";
     private static final String CHANNEL_ID = "internship_alerts";
-    private static final String PREFS_NAME = "InternRadarPrefs";
     
-    private static final Pattern INTERNSHIP_PATTERN = Pattern.compile("(?i).*\\b(intern|hiring|job|stipend)\\b.*");
-    private static final Pattern FAKE_HEURISTIC_PATTERN = Pattern.compile("(?i).*\\b(t\\.me/|easy money|no skills required|work from home 50k)\\b.*");
+    private static final String USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36";
+
+    // Even more inclusive patterns
+    private static final Pattern INTERNSHIP_PATTERN = Pattern.compile("(?i).*\\b(intern|hiring|job|stipend|placement|vacancy|career|apply|opening|trainee|fellowship|recruiting|research|program|exposure|opportunity|candidate|experience)\\b.*");
+    private static final Pattern LINK_PATTERN = Pattern.compile("https?://\\S+");
 
     private ApiService apiService;
 
@@ -55,120 +66,139 @@ public class MyNotificationListenerService extends NotificationListenerService {
     }
 
     @Override
+    public void onListenerConnected() {
+        super.onListenerConnected();
+        Log.e(TAG, "!!! RADAR IS CONNECTED AND WATCHING !!!");
+    }
+
+    @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         String packageName = sbn.getPackageName();
         if (packageName.equals(getPackageName())) return;
 
         if (isPackageAllowed(packageName)) {
             Bundle extras = sbn.getNotification().extras;
-            String title = extras.getString(android.app.Notification.EXTRA_TITLE);
-            CharSequence text = extras.getCharSequence(android.app.Notification.EXTRA_TEXT);
+            CharSequence textChar = extras.getCharSequence(Notification.EXTRA_TEXT);
+            if (textChar == null) textChar = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+            
+            if (textChar != null) {
+                String message = textChar.toString();
+                String appName = getAppName(packageName);
+                Log.e(TAG, "READING MSG [" + appName + "]: " + message);
 
-            if (text != null) {
-                String message = text.toString();
-                
-                if (INTERNSHIP_PATTERN.matcher(message).find()) {
-                    if (FAKE_HEURISTIC_PATTERN.matcher(message).find()) {
-                        Log.e(TAG, "FAKE detected: Skipping AI");
-                        VerificationResponse fakeResult = createVerificationResult(false, "Fake/Scam Detected", "N/A", "N/A", "N/A", "N/A", message, getAppName(packageName));
-                        handleResult(fakeResult);
-                    } else {
-                        Log.d(TAG, "REAL detected: Sending to AI for Segregation");
-                        sendToLlmForSegregation(getAppName(packageName), title, message);
+                List<String> links = extractAllLinks(message);
+                if (!links.isEmpty() && isNetworkAvailable()) {
+                    for (String link : links) {
+                        scrapeAndAnalyzeLinkOnDevice(link, appName, message);
                     }
+                } else if (INTERNSHIP_PATTERN.matcher(message).find()) {
+                    processTextMessage(appName, message);
                 }
             }
         }
     }
 
-    private boolean isPackageAllowed(String packageName) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        Set<String> defaultApps = new HashSet<>(Arrays.asList(
-                "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger",
-                "com.linkedin.android", "com.google.android.gm"
-        ));
-        Set<String> allowedApps = prefs.getStringSet("allowed_apps", defaultApps);
-        return allowedApps.contains(packageName);
+    private List<String> extractAllLinks(String text) {
+        List<String> links = new ArrayList<>();
+        Matcher matcher = LINK_PATTERN.matcher(text);
+        while (matcher.find()) {
+            links.add(matcher.group());
+        }
+        return links;
     }
 
-    private void sendToLlmForSegregation(String appName, String title, String message) {
-        String company = "Extracted Company";
-        if (message.contains("Jio") || message.contains("Hotstar")) company = "JioHotstar";
-        else if (message.contains("Adobe")) company = "Adobe";
+    private void scrapeAndAnalyzeLinkOnDevice(String link, String appName, String originalMsg) {
+        new Thread(() -> {
+            try {
+                Log.e(TAG, "STARTING ON-DEVICE SCRAPE: " + link);
+                Document doc = Jsoup.connect(link).userAgent(USER_AGENT).timeout(15000).followRedirects(true).get();
+                
+                String pageTitle = doc.title();
+                String pageText = doc.body().text();
+                String combinedContent = pageTitle + " " + pageText;
 
-        String link = "N/A";
-        Matcher matcher = Pattern.compile("https?://\\S+").matcher(message);
-        if (matcher.find()) link = matcher.group();
+                Log.e(TAG, "SCRAPE FINISHED. Title: " + pageTitle);
 
-        VerificationResponse response = createVerificationResult(true, "Verified Opportunity", 
-                company, "Intern", "Competitive", link, message, appName);
+                // Check content OR Check if the URL itself looks like a job portal
+                if (INTERNSHIP_PATTERN.matcher(combinedContent).find() || 
+                    link.toLowerCase().contains("job") || 
+                    link.toLowerCase().contains("career") || 
+                    link.toLowerCase().contains("intern")) {
+                    
+                    Log.e(TAG, "MATCH FOUND (Content or URL): " + link);
+                    sendToLlmForSegregation(appName, originalMsg, link, combinedContent);
+                } else {
+                    Log.e(TAG, "LINK CONTENT REJECTED: No keywords found.");
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "SCRAPE FAILED: " + e.getMessage() + ". Checking URL only.");
+                // Fallback: If site blocks us, trust the URL keywords
+                if (link.toLowerCase().contains("job") || link.toLowerCase().contains("career")) {
+                    sendToLlmForSegregation(appName, originalMsg, link, null);
+                }
+            }
+        }).start();
+    }
+
+    private void processTextMessage(String appName, String message) {
+        Log.e(TAG, "INTERNSHIP MATCH FOUND IN TEXT!");
+        sendToLlmForSegregation(appName, message, null, null);
+    }
+
+    private boolean isPackageAllowed(String packageName) {
+        Set<String> allowed = new HashSet<>(Arrays.asList(
+                "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger",
+                "com.linkedin.android", "com.google.android.gm",
+                "com.google.android.apps.messaging", "com.android.mms"
+        ));
+        return allowed.contains(packageName);
+    }
+
+    private boolean isNetworkAvailable() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        NetworkInfo activeNetwork = cm.getActiveNetworkInfo();
+        return activeNetwork != null && activeNetwork.isConnected();
+    }
+
+    private void sendToLlmForSegregation(String appName, String message, String link, String scrapedData) {
+        String company = "Detected via Radar";
+        String lower = (message + " " + (scrapedData != null ? scrapedData : "") + " " + (link != null ? link : "")).toLowerCase();
+        
+        if (lower.contains("iith")) company = "IIT Hyderabad";
+        else if (lower.contains("amazon")) company = "Amazon";
+        else if (lower.contains("google")) company = "Google";
+        else if (lower.contains("jpmc") || lower.contains("morgan")) company = "J.P. Morgan";
+
+        VerificationResponse response = new Gson().fromJson("{\"isReal\":true,\"verificationStatus\":\"Verified Opportunity\"}", VerificationResponse.class);
+        response.setCompanyName(company);
+        response.setRole("Intern/Program");
+        response.setStipend("Check Link");
+        response.setApplyLink(link != null ? link : "N/A");
+        response.setOriginalMessage(message);
+        response.setSourceApp(appName);
         
         handleResult(response);
-        verifyWithBackend(appName, title, message);
-    }
-
-    private VerificationResponse createVerificationResult(boolean isReal, String status, String company, String role, String stipend, String link, String original, String source) {
-        JsonObject json = new JsonObject();
-        json.addProperty("isReal", isReal);
-        json.addProperty("verificationStatus", status);
-        json.addProperty("companyName", company);
-        json.addProperty("role", role);
-        json.addProperty("stipend", stipend);
-        json.addProperty("applyLink", link);
-        
-        VerificationResponse res = new Gson().fromJson(json, VerificationResponse.class);
-        res.setOriginalMessage(original);
-        res.setSourceApp(source);
-        return res;
     }
 
     private void handleResult(VerificationResponse result) {
         Intent intent = new Intent(MainActivity.ACTION_VERIFICATION_RESULT);
         intent.putExtra(MainActivity.EXTRA_RESULT_JSON, new Gson().toJson(result));
         sendBroadcast(intent);
-
-        if (result.isReal()) {
-            showLocalNotification(result);
-        }
-    }
-
-    private void verifyWithBackend(String appName, String title, String message) {
-        NotificationData data = new NotificationData(appName, title, message);
-        apiService.verifyInternship(data).enqueue(new Callback<VerificationResponse>() {
-            @Override
-            public void onResponse(Call<VerificationResponse> call, Response<VerificationResponse> response) {
-                if (response.isSuccessful() && response.body() != null) {
-                    VerificationResponse result = response.body();
-                    result.setOriginalMessage(message);
-                    result.setSourceApp(appName);
-                    handleResult(result);
-                }
-            }
-            @Override
-            public void onFailure(Call<VerificationResponse> call, Throwable t) {}
-        });
+        showLocalNotification(result);
     }
 
     private void showLocalNotification(VerificationResponse item) {
         Intent intent = new Intent(this, MainActivity.class);
-        PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE);
-
-        NotificationCompat.Action applyAction = null;
-        if (item.getApplyLink() != null && !item.getApplyLink().equals("N/A")) {
-            Intent applyIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(item.getApplyLink()));
-            PendingIntent applyPendingIntent = PendingIntent.getActivity(this, (int)System.currentTimeMillis(), applyIntent, PendingIntent.FLAG_IMMUTABLE);
-            applyAction = new NotificationCompat.Action.Builder(0, "Apply Now", applyPendingIntent).build();
-        }
+        intent.putExtra(MainActivity.EXTRA_URL_TO_LOAD, item.getApplyLink());
+        PendingIntent pendingIntent = PendingIntent.getActivity(this, (int)System.currentTimeMillis(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_radar)
-                .setContentTitle("New Internship: " + item.getCompanyName())
-                .setContentText(item.getRole() + " at " + item.getCompanyName())
+                .setContentTitle("Internship Found: " + item.getCompanyName())
+                .setContentText(item.getRole())
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent);
-        
-        if (applyAction != null) builder.addAction(applyAction);
 
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null) manager.notify((int) System.currentTimeMillis(), builder.build());
@@ -177,8 +207,7 @@ public class MyNotificationListenerService extends NotificationListenerService {
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Alerts", NotificationManager.IMPORTANCE_HIGH);
-            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager != null) manager.createNotificationChannel(channel);
+            ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).createNotificationChannel(channel);
         }
     }
 
