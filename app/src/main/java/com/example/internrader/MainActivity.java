@@ -15,10 +15,12 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.View;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.ProgressBar;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -42,8 +44,8 @@ public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private View llSetup;
     private SwipeRefreshLayout swipeRefresh;
+    private ProgressBar progressBar;
 
-    // Bridge between Webapp JavaScript and Android Native code
     public class WebAppInterface {
         Context mContext;
 
@@ -99,6 +101,7 @@ public class MainActivity extends AppCompatActivity {
         webView = findViewById(R.id.webView);
         llSetup = findViewById(R.id.llSetup);
         swipeRefresh = findViewById(R.id.swipeRefresh);
+        progressBar = findViewById(R.id.progressBar);
 
         setupWebView();
         setupSwipeRefresh();
@@ -150,10 +153,24 @@ public class MainActivity extends AppCompatActivity {
         webView.setInitialScale(100); 
         webView.addJavascriptInterface(new WebAppInterface(this), "Android");
         
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onProgressChanged(WebView view, int progress) {
+                if (progressBar != null) {
+                    if (progress < 100) {
+                        progressBar.setVisibility(View.VISIBLE);
+                        progressBar.setProgress(progress);
+                    } else {
+                        progressBar.setVisibility(View.GONE);
+                    }
+                }
+            }
+        });
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
-                swipeRefresh.setRefreshing(false);
+                if (swipeRefresh != null) swipeRefresh.setRefreshing(false);
                 view.loadUrl("javascript:(function() { " +
                         "var meta = document.createElement('meta');" +
                         "meta.name = 'viewport';" +
